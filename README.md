@@ -179,3 +179,8 @@ SharedPreferences keys used by the app:
 | `mangrove_device_id` | Stable device ID |
 | `mangrove_session_id` | Stable session ID |
 
+## License
+
+Copyright (c) 2026 [Your Team / Owner Name]. All rights reserved.
+
+This repository is made available for viewing and evaluation purposes only. No permission is granted to copy, modify, distribute, or use this software or its associated assets, trademarks, or designs without prior written permission from the copyright holder.
