@@ -181,6 +181,6 @@ SharedPreferences keys used by the app:
 
 ## License
 
-Copyright (c) 2026 [Your Team / Owner Name]. All rights reserved.
+Copyright (c) 2026 Ivan Kly B. Lamason, Elzen Rein Marco Maceda, Dan Coby G. Tabao, and Vincent N. Pensader. All rights reserved.
 
-This repository is made available for viewing and evaluation purposes only. No permission is granted to copy, modify, distribute, or use this software or its associated assets, trademarks, or designs without prior written permission from the copyright holder.
+This repository is made available for viewing and evaluation purposes only. No permission is granted to copy, modify, distribute, or use this software or its associated assets, trademarks, or designs without prior written permission from the copyright holders.
