@@ -179,4 +179,3 @@ SharedPreferences keys used by the app:
 | `mangrove_device_id` | Stable device ID |
 | `mangrove_session_id` | Stable session ID |
 
-License: MIT
