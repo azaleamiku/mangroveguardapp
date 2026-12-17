@@ -1,37 +1,51 @@
 # MangroveGuard App
 
 A field mangrove scanning application that turns on-device camera captures
-into stability assessments. The app pairs a guided camera scan and YOLOv8
-Nano TensorFlow Lite vision pipeline with SQLite persistence and background
-sync to the MangroveGuard web dashboard.
+into stability assessments. The app pairs a guided camera scan and a YOLOv8
+Nano TensorFlow Lite object-detection pipeline with SQLite persistence and
+background sync to the MangroveGuard web dashboard.
 
 ## Features
 
-- Guided camera scan workflow with on-device YOLOv8 Nano instance
-  segmentation via TensorFlow Lite.
-- Direct stability classification (`High`, `Moderate`, or `Low`) from model
-  output and confidence score.
+- Guided camera scan workflow with on-device YOLOv8 Nano object detection
+  via TensorFlow Lite (NNAPI on Android, Metal on iOS in release builds).
+- Stability classification (`High`, `Moderate`, or `Low`) from model output
+  and confidence score, with the detected tree bounding box retained for
+  the overlay.
 - Local persistence via `SqliteScanRepository` (`mangroveguard_scans.db`) with
-  one-time migration from legacy `PrefsScanRepository` (`SharedPreferences`)
-  and a 10,000-row retention cap.
+  one-time, idempotent migration from the legacy `PrefsScanRepository`
+  (`SharedPreferences`) and a 10,000-row retention cap (newest kept).
 - Device pairing via QR code, device registration, and session management.
 - Per-scan sync tracking (`pending` → `syncing` → `synced` / `failed`) with
-  single/batch uploads and exponential backoff retry.
-- One-time onboarding flow that routes directly to the main navigation shell.
+  single/batch uploads, per-id failure tracking, and retry with backoff
+  (3 attempts, 1s base delay).
+- One-time onboarding and feature walkthrough that route into the main
+  navigation shell.
 
 ## System Architecture
 
-Flutter Mobile App (this repo)     Web Dashboard (mangroveguardweb/)+----------------------------+     +----------------------------+| Camera & QR scan           |     | Express server (server.js) || YOLOv8 TFLite (isolate)    | --> | - SQLite persistence       || Stability classification   |     | - REST API + SSE streams   |+-------------+--------------+     +-------------+--------------+|                                  ^|  POST /api/scans                 | GET /api/scans|  POST /api/scans/batch           | GET /api/scans/events (SSE)|  POST /api/devices              | GET /api/devices|  POST /api/sessions             | GET /api/sessions|  GET  /api/pair/qr              | GET /api/pair/status|  POST /api/pair/confirm         | GET /api/health|  POST /api/pair/unpair          |v                                  |+----------------------------------------------+| Local Persistence & Sync Queue               || - SQLite (mangroveguard_scans.db)            || - SharedPreferences (legacy + pairing keys)  || - Image directory (scan_captures)            |+----------------------------------------------+
+```text
+Flutter app (this repo)                        Web dashboard (mangroveguardweb/)
+┌────────────────────────────┐   HTTPS/JSON    ┌────────────────────────────────┐
+│ Camera capture / QR pairing│ ──────────────► │ Express API (server.js)        │
+│ YOLOv8 Nano (TFLite)       │                 │ SQLite (better-sqlite3)        │
+│ Stability classification   │                 │ REST endpoints + SSE streams   │
+└──────────────┬─────────────┘                 └──────────────┬─────────────────┘
+               │ local SQLite + sync queue                    │
+               └──── pending scans upload ────────────────────┘
+```
+
 ### Components
 
 - **Flutter UI & Scanner** (`lib/views/`, `lib/widgets/`, `lib/theme/`) —
-  Onboarding screen, bottom-navigation shell, camera scan view, scanner
-  state machine, background inference isolate, stability metrics view, recent
-  scans list, and about page.
-- **Detection & Sync Services** (`lib/services/`) — Platform-conditional
+  onboarding and feature walkthrough, bottom-navigation shell, camera scan
+  view, QR pairing, scanner state machine, background inference isolate,
+  stability metrics view, recent scans list, and about page.
+- **Detection & Sync Services** (`lib/services/`) — platform-conditional
   YOLOv8 TFLite detector (`mangrove_detector_native.dart` on Android/iOS,
   `mangrove_detector_web.dart` stub on web) and injectable `SyncClient`
-  handling pairing, device/session lifecycle, image downscaling, and retries.
+  handling device/session registration, image downscaling, uploads, and
+  retries.
 - **Persistence & Domain Layer** (`lib/data/`, `lib/domain/`, `lib/models/`) —
   `ScanRepository` contract with `SqliteScanRepository` (current) and
   `PrefsScanRepository` (legacy), plus `Scan`, `SyncState`, `MangroveTree`,
@@ -50,16 +64,19 @@ error envelopes) are documented in `mangroveguardweb/CONTRACT.md`.
 | `POST` | `/api/pair/confirm` | Confirm device pairing with server |
 | `POST` | `/api/pair/unpair` | Unpair device from server |
 | `GET` | `/api/pair/status` | Check pairing status |
-| `POST` | `/api/devices` | Register device (`device_id` + `device_name`) |
+| `POST` | `/api/devices` | Register or update device (`device_id` + `device_name`) |
 | `POST` | `/api/sessions` | Create or ensure session (`session_id` + `device_id`) |
+| `POST` | `/api/sessions/:sessionId/end` | End a session (sets `endedAt`) |
 
 ### Scans & Health
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/api/scans` | List recorded scans (newest first) |
 | `POST` | `/api/scans` | Upload a single scan |
-| `POST` | `/api/scans/batch` | Upload a batch of scans (up to 50 scans, 25 MB total) |
-| `GET` | `/api/health` | Liveness probe (`GET /` also used to gate sync actions) |
+| `POST` | `/api/scans/batch` | Upload a batch (up to 50 scans, 25 MB total, 5 MB per scan) |
+| `GET` | `/api/scans/events` | SSE stream of scan updates |
+| `GET` | `/api/health` | Liveness probe (`GET /` is also used to gate sync actions) |
 
 ## Local Setup
 
@@ -67,17 +84,37 @@ error envelopes) are documented in `mangroveguardweb/CONTRACT.md`.
 
 - Flutter / Dart (`sdk: ^3.10.7`)
 - Android SDK (`minSdk` 26) or Xcode / iOS toolchain for mobile targets
+  (web and desktop targets build, but web detection is a stub)
 
 ### Install and run
 
 ```bash
 flutter pub get
 flutter run
-Useful commandsBashflutter analyze
+```
+
+### Useful commands
+
+```bash
+flutter analyze
 flutter test
 flutter pub run flutter_launcher_icons
 flutter pub run flutter_native_splash:create
-Key Dependencies & Runtime NotesAreaPackage / SettingNotesInferencetflite_flutter, imageNNAPI (Android) / Metal (iOS) in release mode; 2 interpreter threads; fixed metersPerPixel = 0.003Camera & QRcamera, image_picker, mobile_scanner, permission_handlerGuided camera capture, gallery picker, and QR scanningSync & Identityhttp, device_info_plus3-attempt exponential backoff retry; images downscaled to 1200 px wide JPEG (quality 82, 8 MB cap)Local Storagesqflite, shared_preferences, path_provider, path10,000-row retention cap; WHERE sync_state != 'synced' queue; scan_captures image dirProject Layoutmangroveguardapp/
+```
+
+### Key dependencies & runtime notes
+
+| Area | Packages / settings | Notes |
+|---|---|---|
+| Inference | `tflite_flutter`, `image` | YOLOv8 Nano TFLite model; NNAPI (Android) / Metal (iOS) in release mode; 2 interpreter threads |
+| Camera & QR | `camera`, `image_picker`, `mobile_scanner`, `permission_handler` | Guided camera capture, gallery picker, and QR scanning |
+| Sync & identity | `http`, `device_info_plus` | 3 attempts with backoff; images downscaled to 1200 px wide JPEG (quality 82) and skipped if over 8 MB |
+| Local storage | `sqflite`, `shared_preferences`, `path_provider`, `path` | 10,000-row retention cap; `WHERE sync_state != 'synced'` queue; `scan_captures` image directory |
+
+### Project layout
+
+```text
+mangroveguardapp/
   lib/
     main.dart                     App entry; onboarding vs home gate
     constants/
@@ -102,9 +139,9 @@ Key Dependencies & Runtime NotesAreaPackage / SettingNotesInferencetflite_flutte
     theme/
       colors.dart                 App color palette
     views/
-      onboarding_page.dart        First-run onboarding
+      onboarding_page.dart        Onboarding + feature walkthrough
       main_nav_page.dart          Shell with bottom nav
-      scanner_page.dart           Camera scan screen
+      scanner_page.dart           Camera scan screen + QR pairing
       scanner_camera.dart         Camera preview + capture
       scanner_controller.dart     Scanner state machine
       scanner_isolate.dart        Isolate for inference off main thread
@@ -113,4 +150,33 @@ Key Dependencies & Runtime NotesAreaPackage / SettingNotesInferencetflite_flutte
       recent_scan_page.dart       Recent scans list
       about_page.dart             App info
     widgets/                      Reusable UI widgets
-StorageTwo repository implementations share the ScanRepository interface:RepositoryBackendStatusPrefsScanRepositorySharedPreferences StringList under recent_tree_scans_v1Legacy, still presentSqliteScanRepositorySQLite (mangroveguard_scans.db) with scans + meta tablesCurrentMigration from SharedPreferences to SQLite runs once and idempotently viaSqliteScanRepository.openMigratingFromPrefs(). It copies rows once (flaggedin meta(key='prefs_migrated')), keeps the legacy key as a rollback safetynet, and trims beyond 10,000 rows (newest kept).SharedPreferences keys used by the app:showHome — onboarding completion flagrecent_tree_scans_v1 — legacy scan listpaired_server_url — paired dashboard URLmangrove_device_id — stable device IDmangrove_session_id — stable session IDLicenseMIT
+  assets/models/                  mangroveModel.tflite
+  images/                         Launcher and splash assets
+  test/                           Unit and widget tests
+```
+
+## Storage
+
+Two repository implementations share the `ScanRepository` interface:
+
+| Repository | Backend | Status |
+|---|---|---|
+| `PrefsScanRepository` | `SharedPreferences` StringList under `recent_tree_scans_v1` | Legacy, still present |
+| `SqliteScanRepository` | SQLite (`mangroveguard_scans.db`, `scans` + `meta` tables) | Current |
+
+Migration from `SharedPreferences` to SQLite runs once and idempotently via
+`SqliteScanRepository.openMigratingFromPrefs()`. It copies rows once (flagged
+in `meta` key `prefs_migrated`), keeps the legacy key as a rollback safety
+net, and trims beyond 10,000 rows (newest kept).
+
+SharedPreferences keys used by the app:
+
+| Key | Purpose |
+|---|---|
+| `showHome` | Onboarding completion flag |
+| `recent_tree_scans_v1` | Legacy scan list |
+| `paired_server_url` | Paired dashboard URL |
+| `mangrove_device_id` | Stable device ID |
+| `mangrove_session_id` | Stable session ID |
+
+License: MIT
